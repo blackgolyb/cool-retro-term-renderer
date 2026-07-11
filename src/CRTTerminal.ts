@@ -25,7 +25,12 @@ import * as THREE from "three";
 import { TerminalFrame } from "./TerminalFrame";
 import { TerminalText } from "./TerminalText";
 import { XTermConnector } from "./XTermConnector";
-import { type CRTTerminalSettings, DEFAULT_SETTINGS } from "./types";
+import {
+	type CRTHoverRange,
+	type CRTMouseEvent,
+	type CRTTerminalSettings,
+	DEFAULT_SETTINGS,
+} from "./types";
 import { type Color, hexToColor, mixColors } from "./utils";
 
 export class CRTTerminal {
@@ -332,6 +337,22 @@ export class CRTTerminal {
 		if (this.connector) {
 			this.connector.getXTerm().focus();
 		}
+	}
+
+	onMouseEvent(handler: (event: CRTMouseEvent) => void): () => void {
+		if (!this.connector) {
+			return () => {};
+		}
+
+		return this.connector.onMouseEvent(handler);
+	}
+
+	setHoverRange(range: CRTHoverRange | null): void {
+		this.terminalText.setHoverRange(range);
+	}
+
+	setCursorStyle(cursor: string): void {
+		this.container.style.cursor = cursor;
 	}
 
 	/**

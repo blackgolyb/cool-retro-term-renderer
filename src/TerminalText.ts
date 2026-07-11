@@ -51,6 +51,7 @@ import { rasterizationGLSL } from "./shaders/effects/rasterization";
 import { rgbShiftGLSL } from "./shaders/effects/rgbShift";
 import { screenCurvatureGLSL } from "./shaders/effects/screenCurvature";
 import { staticNoiseGLSL } from "./shaders/effects/staticNoise";
+import type { CRTHoverRange } from "./types";
 import {
 	type Color,
 	hexToColor,
@@ -189,6 +190,7 @@ export class TerminalText {
 	private selectionStart: { col: number; row: number } | null = null;
 	private selectionEnd: { col: number; row: number } | null = null;
 	private selectionViewportY = 0;
+	private hoverRange: CRTHoverRange | null = null;
 
 	// Scaling (matching QML)
 	private screenScaling: number;
@@ -608,6 +610,14 @@ export class TerminalText {
 	}
 
 	/**
+	 * Set the hover underline range in absolute buffer coordinates.
+	 */
+	setHoverRange(range: CRTHoverRange | null): void {
+		this.hoverRange = range;
+		this.render();
+	}
+
+	/**
 	 * Convert pixel coordinates to grid position
 	 * Takes into account screen curvature by applying inverse barrel distortion
 	 */
@@ -674,6 +684,17 @@ export class TerminalText {
 		return true;
 	}
 
+	private isCellHovered(col: number, row: number): boolean {
+		if (!this.hoverRange) return false;
+
+		const absRow = row + this.hoverRange.viewportY;
+		return (
+			absRow === this.hoverRange.row &&
+			col >= this.hoverRange.startCol &&
+			col <= this.hoverRange.endCol
+		);
+	}
+
 	private render(): void {
 		const { ctx, canvas } = this;
 		const fontSize = FONT_CONFIG.pixelSize;
@@ -710,6 +731,7 @@ export class TerminalText {
 				const cell = cellRow && col < cellRow.length ? cellRow[col] : null;
 				const char = cell ? cell.char : col < line.length ? line[col] : "";
 				const isSelected = this.isCellSelected(col, row);
+				const isHovered = this.isCellHovered(col, row);
 
 				// Determine foreground and background colors for this cell
 				let fgColor: string;
@@ -769,7 +791,7 @@ export class TerminalText {
 						ctx.restore();
 
 						// Draw underline
-						if (cell?.underline) {
+						if (cell?.underline || isHovered) {
 							ctx.fillStyle = fgColor;
 							const underlineY = y + cellHeight - 1 * this.screenScaling;
 							ctx.fillRect(x, underlineY, cellWidth, 1 * this.screenScaling);
@@ -785,6 +807,10 @@ export class TerminalText {
 						if (cell?.dim) {
 							ctx.globalAlpha = 1.0;
 						}
+					} else if (isHovered) {
+						ctx.fillStyle = fgColor;
+						const underlineY = y + cellHeight - 1 * this.screenScaling;
+						ctx.fillRect(x, underlineY, cellWidth, 1 * this.screenScaling);
 					}
 				}
 			}

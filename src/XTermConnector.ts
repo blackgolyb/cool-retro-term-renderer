@@ -15,6 +15,7 @@
 
 import type { IBufferCell, Terminal } from "@xterm/xterm";
 import type { TerminalCell, TerminalText } from "./TerminalText";
+import type { CRTMouseEvent } from "./types";
 
 /**
  * Standard ANSI 256-color palette.
@@ -142,6 +143,7 @@ export class XTermConnector {
 
 	// Reusable IBufferCell to avoid allocation per cell
 	private cellBuffer: IBufferCell | undefined;
+	private mouseEventHandlers = new Set<(event: CRTMouseEvent) => void>();
 
 	constructor(xterm: Terminal, terminalText: TerminalText) {
 		this.xterm = xterm;
@@ -306,6 +308,17 @@ export class XTermConnector {
 		this.syncCursor();
 	}
 
+	onMouseEvent(handler: (event: CRTMouseEvent) => void): () => void {
+		this.mouseEventHandlers.add(handler);
+		return () => {
+			this.mouseEventHandlers.delete(handler);
+		};
+	}
+
+	setHoverRange(range: Parameters<TerminalText["setHoverRange"]>[0]): void {
+		this.terminalText.setHoverRange(range);
+	}
+
 	/**
 	 * Setup mouse selection handlers on a container element
 	 * This enables text selection in the terminal
@@ -321,6 +334,7 @@ export class XTermConnector {
 
 			const viewportY = this.xterm.buffer.active.viewportY;
 			const absPos = { col: gridPos.col, row: gridPos.row + viewportY };
+			this.emitMouseEvent("down", gridPos.col, gridPos.row, event);
 
 			this.isSelecting = true;
 			this.selectionStart = absPos;
@@ -331,12 +345,13 @@ export class XTermConnector {
 		});
 
 		container.addEventListener("mousemove", (event: MouseEvent) => {
-			if (!this.isSelecting || !this.selectionStart) return;
-
 			const rect = container.getBoundingClientRect();
 			const x = event.clientX - rect.left;
 			const y = event.clientY - rect.top;
 			const gridPos = this.terminalText.pixelToGrid(x, y);
+			this.emitMouseEvent("move", gridPos.col, gridPos.row, event);
+
+			if (!this.isSelecting || !this.selectionStart) return;
 
 			const viewportY = this.xterm.buffer.active.viewportY;
 			const absPos = { col: gridPos.col, row: gridPos.row + viewportY };
@@ -347,12 +362,13 @@ export class XTermConnector {
 		container.addEventListener("mouseup", (event: MouseEvent) => {
 			if (event.button !== 0) return;
 
-			if (this.isSelecting && this.selectionStart) {
-				const rect = container.getBoundingClientRect();
-				const x = event.clientX - rect.left;
-				const y = event.clientY - rect.top;
-				const gridPos = this.terminalText.pixelToGrid(x, y);
+			const rect = container.getBoundingClientRect();
+			const x = event.clientX - rect.left;
+			const y = event.clientY - rect.top;
+			const gridPos = this.terminalText.pixelToGrid(x, y);
+			this.emitMouseEvent("up", gridPos.col, gridPos.row, event);
 
+			if (this.isSelecting && this.selectionStart) {
 				const viewportY = this.xterm.buffer.active.viewportY;
 				const absPos = { col: gridPos.col, row: gridPos.row + viewportY };
 
@@ -381,6 +397,7 @@ export class XTermConnector {
 		container.addEventListener("mouseleave", () => {
 			this.isSelecting = false;
 			this.selectionStart = null;
+			this.emitMouseEvent("leave", 0, 0, undefined);
 		});
 
 		// Wheel scrolling
@@ -427,6 +444,37 @@ export class XTermConnector {
 					});
 			}
 		});
+	}
+
+	private emitMouseEvent(
+		type: CRTMouseEvent["type"],
+		col: number,
+		row: number,
+		event: MouseEvent | undefined,
+	): void {
+		if (this.mouseEventHandlers.size === 0) return;
+
+		const viewportY = this.xterm.buffer.active.viewportY;
+		const absRow = row + viewportY;
+		const lineText =
+			this.xterm.buffer.active.getLine(absRow)?.translateToString(true) ?? "";
+
+		const mouseEvent: CRTMouseEvent = {
+			type,
+			col,
+			row,
+			viewportY,
+			button: event?.button ?? -1,
+			buttons: event?.buttons ?? 0,
+			altKey: event?.altKey ?? false,
+			ctrlKey: event?.ctrlKey ?? false,
+			shiftKey: event?.shiftKey ?? false,
+			lineText,
+		};
+
+		for (const handler of this.mouseEventHandlers) {
+			handler(mouseEvent);
+		}
 	}
 
 	/**

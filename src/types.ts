@@ -135,6 +135,28 @@ export interface CRTTerminalSettings {
 	frameColor?: string;
 }
 
+export type CRTMouseEventType = "move" | "down" | "up" | "leave";
+
+export interface CRTMouseEvent {
+	type: CRTMouseEventType;
+	col: number;
+	row: number;
+	viewportY: number;
+	button: number;
+	buttons: number;
+	altKey: boolean;
+	ctrlKey: boolean;
+	shiftKey: boolean;
+	lineText: string;
+}
+
+export interface CRTHoverRange {
+	row: number;
+	startCol: number;
+	endCol: number;
+	viewportY: number;
+}
+
 /**
  * Default settings for CRT terminal
  */
