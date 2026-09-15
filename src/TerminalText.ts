@@ -52,6 +52,7 @@ import { rgbShiftGLSL } from "./shaders/effects/rgbShift";
 import { screenCurvatureGLSL } from "./shaders/effects/screenCurvature";
 import { staticNoiseGLSL } from "./shaders/effects/staticNoise";
 import type { CRTHoverRange } from "./types";
+import type { CRTRenderLayout } from "./renderer/types";
 import {
 	type Color,
 	hexToColor,
@@ -141,6 +142,7 @@ export class TerminalText {
 	private noiseTexture: THREE.Texture;
 	private canvas: HTMLCanvasElement;
 	private ctx: CanvasRenderingContext2D;
+	private sourceCanvas: HTMLCanvasElement | null = null;
 
 	// Two-pass rendering
 	private staticRenderTarget: THREE.WebGLRenderTarget;
@@ -176,6 +178,7 @@ export class TerminalText {
 	private cols = 80;
 	private rows = 24;
 	private fontLoaded = false;
+	private fontScale = 1;
 
 	// Cursor state
 	private cursorCol = 0;
@@ -446,7 +449,7 @@ export class TerminalText {
 	 * Calculate font metrics based on configuration
 	 */
 	private calculateFontMetrics(): void {
-		const fontSize = FONT_CONFIG.pixelSize;
+		const fontSize = FONT_CONFIG.pixelSize * this.fontScale;
 		const fontFamily = this.fontLoaded
 			? `"${FONT_CONFIG.family}", ${FONT_CONFIG.fallback}`
 			: FONT_CONFIG.fallback;
@@ -697,7 +700,7 @@ export class TerminalText {
 
 	private render(): void {
 		const { ctx, canvas } = this;
-		const fontSize = FONT_CONFIG.pixelSize;
+		const fontSize = FONT_CONFIG.pixelSize * this.fontScale;
 		const fontFamily = this.fontLoaded
 			? `"${FONT_CONFIG.family}", ${FONT_CONFIG.fallback}`
 			: FONT_CONFIG.fallback;
@@ -1235,10 +1238,77 @@ export class TerminalText {
 	}
 
 	/**
-	 * Set a callback to be notified when grid size changes
+	 * Set the callback to be notified when grid size changes
 	 */
 	onGridSizeChange(callback: (cols: number, rows: number) => void): void {
 		this.onGridSizeChangeCallback = callback;
+	}
+
+	/**
+	 * Scale the effective font size (default 1). Shrinking it packs more
+	 * columns/rows into the same logical area (used for mobile layouts).
+	 * Fires onGridSizeChange when the grid changes.
+	 */
+	setFontScale(scale: number): void {
+		const clamped = Math.max(0.1, Number.isFinite(scale) ? scale : 1);
+		if (clamped === this.fontScale) {
+			return;
+		}
+		this.fontScale = clamped;
+		this.calculateFontMetrics();
+		this.render();
+	}
+
+	/**
+	 * Get the current render layout (dims, cell metrics, margins) so the
+	 * native renderer addon can mirror the CRT grid exactly.
+	 */
+	getRenderLayout(): CRTRenderLayout {
+		return {
+			cols: this.cols,
+			rows: this.rows,
+			logicalWidth: this.logicalWidth,
+			logicalHeight: this.logicalHeight,
+			devicePixelRatio: this.devicePixelRatio,
+			screenScaling: this.screenScaling,
+			totalMargin: this.totalMargin,
+			charWidth: this.charWidth,
+			charHeight: this.charHeight,
+			fontScale: this.fontScale,
+			fontLoaded: this.fontLoaded,
+		};
+	}
+
+	/**
+	 * Get the current (derived) font color
+	 */
+	getFontColor(): Color {
+		return this.fontColor;
+	}
+
+	/**
+	 * Get the current (derived) background color
+	 */
+	getBackgroundColor(): Color {
+		return this.backgroundColor;
+	}
+
+	/**
+	 * Point the static pass at an external canvas (the renderer addon's backing
+	 * canvas). Pass null to restore the internal canvas.
+	 */
+	setSourceCanvas(canvas: HTMLCanvasElement | null): void {
+		this.sourceCanvas = canvas;
+		this.texture.image = canvas ?? this.canvas;
+		this.texture.needsUpdate = true;
+	}
+
+	/**
+	 * Mark the source texture dirty so the next static pass uploads it to the
+	 * GPU. Called by the renderer addon after repainting rows.
+	 */
+	noteSourceUpdated(): void {
+		this.texture.needsUpdate = true;
 	}
 }
 

@@ -37,6 +37,15 @@ export { TerminalText } from "./TerminalText";
 export type { TerminalCell } from "./TerminalText";
 export { TerminalFrame } from "./TerminalFrame";
 export { XTermConnector } from "./XTermConnector";
+export { CRTRendererAddon } from "./renderer/CRTRendererAddon";
+export { CRTCanvasRenderer } from "./renderer/CRTCanvasRenderer";
+export type {
+	CRTRenderLayout,
+	CRTRenderDimensions,
+	CRTGridTarget,
+	CRTIRequestRedrawEvent,
+	IRendererLike,
+} from "./renderer/types";
 export type {
 	CRTHoverRange,
 	CRTMouseEvent,

@@ -25,13 +25,16 @@ import * as THREE from "three";
 import { TerminalFrame } from "./TerminalFrame";
 import { TerminalText } from "./TerminalText";
 import { XTermConnector } from "./XTermConnector";
+import { CRTRendererAddon } from "./renderer/CRTRendererAddon";
+import type { CRTCanvasRenderer } from "./renderer/CRTCanvasRenderer";
+import type { CRTGridTarget } from "./renderer/types";
 import {
 	type CRTHoverRange,
 	type CRTMouseEvent,
 	type CRTTerminalSettings,
 	DEFAULT_SETTINGS,
 } from "./types";
-import { type Color, hexToColor, mixColors } from "./utils";
+import { type Color, colorToVec4, hexToColor, mixColors } from "./utils";
 
 export class CRTTerminal {
 	private container: HTMLElement;
@@ -42,6 +45,7 @@ export class CRTTerminal {
 	private terminalFrame: TerminalFrame;
 	private animationFrameId: number | null = null;
 	private connector: XTermConnector | null = null;
+	private rendererAddon: CRTRendererAddon | null = null;
 	private settings: Required<Omit<CRTTerminalSettings, "container">>;
 	private disposed = false;
 
@@ -166,6 +170,7 @@ export class CRTTerminal {
 		this.terminalText.setBurnIn(s.burnIn);
 		this.terminalText.setRasterizationMode(s.rasterizationMode);
 		this.terminalText.setRasterizationIntensity(s.rasterizationIntensity);
+		this.terminalText.setFontScale(s.fontScale);
 
 		// Frame settings (matching QML TerminalFrame.qml)
 		this.terminalFrame.setScreenCurvature(s.screenCurvature);
@@ -205,6 +210,9 @@ export class CRTTerminal {
 		// (QML TerminalFrame.qml uses _fontColor and _backgroundColor)
 		this.terminalFrame.setFontColor(fontHex);
 		this.terminalFrame.setBackgroundColor(bgHex);
+
+		// Repaint the native renderer addon if present (colors changed)
+		this.rendererAddon?.getRenderer()?.refreshAll();
 	}
 
 	/**
@@ -259,6 +267,11 @@ export class CRTTerminal {
 	attachXTerm(xterm: Terminal): void {
 		if (this.connector) {
 			this.connector.dispose();
+			this.connector = null;
+		}
+		if (this.rendererAddon) {
+			this.rendererAddon.dispose();
+			this.rendererAddon = null;
 		}
 
 		// Resize XTerm to match the terminal grid size
@@ -267,8 +280,25 @@ export class CRTTerminal {
 			xterm.resize(gridSize.cols, gridSize.rows);
 		}
 
-		// Create the connector
-		this.connector = new XTermConnector(xterm, this.terminalText);
+		let gridTarget: CRTGridTarget;
+		let addonRenderer: CRTCanvasRenderer | undefined;
+
+		if (this.settings.rendererMode === "addon") {
+			// Native renderer path: move the already-opened terminal into the
+			// CRT container (behind the CRT canvas) and install the addon.
+			addonRenderer = this._attachAddonRenderer(xterm);
+
+			// Route selection/cursor state to the native renderer
+			this.connector = new XTermConnector(xterm, this.terminalText, {
+				renderTarget: addonRenderer,
+				syncBuffer: false,
+			});
+			gridTarget = addonRenderer;
+		} else {
+			// Original connector (buffer polling) path
+			this.connector = new XTermConnector(xterm, this.terminalText);
+			gridTarget = this.terminalText;
+		}
 
 		// Setup mouse selection on the container
 		this.connector.setupMouseSelection(this.container);
@@ -281,8 +311,71 @@ export class CRTTerminal {
 			}
 		});
 
-		// Initial sync
+		// Re-apply font scale now that the grid-size hook is live, so a scale
+		// configured at construction (e.g. mobile) actually resizes xterm.
+		this.terminalText.setFontScale(this.settings.fontScale);
+
+		// Initial sync (buffer + cursor + selection)
 		this.connector.sync();
+
+		// Safety net: paint the full grid once in addon mode in case the
+		// RenderService was paused during activation (e.g. terminal hidden).
+		addonRenderer?.renderRows(0, gridSize.rows - 1);
+	}
+
+	/**
+	 * Install the native renderer addon on the opened xterm instance:
+	 *  1. Move the xterm element into the CRT container
+	 *  2. Layer the CRT canvas above it (opacity 0, pointer-events none)
+	 *  3. Create + load CRTRendererAddon
+	 *  4. Point TerminalText's static pass at the renderer's backing canvas
+	 */
+	private _attachAddonRenderer(xterm: Terminal): CRTCanvasRenderer {
+		const element = xterm.element;
+		if (element) {
+			element.style.position = "absolute";
+			element.style.top = "0";
+			element.style.left = "0";
+			element.style.width = "100%";
+			element.style.height = "100%";
+			element.style.opacity = "0";
+			element.style.pointerEvents = "none";
+			element.style.zIndex = "0";
+			if (element.parentElement !== this.container) {
+				this.container.appendChild(element);
+			}
+		}
+
+		// Keep the CRT canvas on top so the app's mouse/touch projection keeps
+		// working (events bubble up to the container).
+		const dom = this.renderer.domElement;
+		dom.style.position = "absolute";
+		dom.style.top = "0";
+		dom.style.left = "0";
+		dom.style.zIndex = "1";
+
+		this.rendererAddon = new CRTRendererAddon({
+			getLayout: () => this.terminalText.getRenderLayout(),
+			getBackground: () => this._colorToCSS(this.terminalText.getBackgroundColor()),
+			// Default foreground must be white so the shader's
+			// convertWithChroma can remap it (same as TerminalText.render).
+			getForeground: () => "#ffffff",
+			onUpdated: () => this.terminalText.noteSourceUpdated(),
+		});
+		xterm.loadAddon(this.rendererAddon);
+
+		const renderer = this.rendererAddon.getRenderer();
+		if (renderer) {
+			this.terminalText.setSourceCanvas(renderer.getCanvas());
+		}
+		return renderer as CRTCanvasRenderer;
+	}
+
+	private _colorToCSS(color: Color): string {
+		const v = colorToVec4(color);
+		return `rgb(${Math.round(v[0] * 255)},${Math.round(v[1] * 255)},${Math.round(
+			v[2] * 255,
+		)})`;
 	}
 
 	/**
@@ -293,6 +386,11 @@ export class CRTTerminal {
 			this.connector.dispose();
 			this.connector = null;
 		}
+		if (this.rendererAddon) {
+			this.rendererAddon.dispose();
+			this.rendererAddon = null;
+		}
+		this.terminalText.setSourceCanvas(null);
 	}
 
 	/**
@@ -348,7 +446,11 @@ export class CRTTerminal {
 	}
 
 	setHoverRange(range: CRTHoverRange | null): void {
-		this.terminalText.setHoverRange(range);
+		if (this.connector) {
+			this.connector.setHoverRange(range);
+		} else {
+			this.terminalText.setHoverRange(range);
+		}
 	}
 
 	setCursorStyle(cursor: string): void {
@@ -375,6 +477,18 @@ export class CRTTerminal {
 			this.connector.dispose();
 			this.connector = null;
 		}
+
+		// Dispose renderer addon
+		if (this.rendererAddon) {
+			this.rendererAddon.dispose();
+			this.rendererAddon = null;
+		}
+
+		// Restore the CRT canvas stack (in case the addon moved it)
+		this.renderer.domElement.style.position = "";
+		this.renderer.domElement.style.top = "";
+		this.renderer.domElement.style.left = "";
+		this.renderer.domElement.style.zIndex = "";
 
 		// Dispose Three.js resources
 		this.terminalText.dispose();

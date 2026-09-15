@@ -16,125 +16,18 @@
 import type { IBufferCell, Terminal } from "@xterm/xterm";
 import type { TerminalCell, TerminalText } from "./TerminalText";
 import type { CRTMouseEvent } from "./types";
-
-/**
- * Standard ANSI 256-color palette.
- * Indices 0-7: standard colors
- * Indices 8-15: bright colors
- * Indices 16-231: 6x6x6 color cube
- * Indices 232-255: grayscale ramp
- */
-const ANSI_256_PALETTE: string[] = (() => {
-	const palette: string[] = new Array(256);
-
-	// Standard colors (0-7)
-	palette[0] = "#000000"; // Black
-	palette[1] = "#aa0000"; // Red
-	palette[2] = "#00aa00"; // Green
-	palette[3] = "#aa5500"; // Yellow
-	palette[4] = "#0000aa"; // Blue
-	palette[5] = "#aa00aa"; // Magenta
-	palette[6] = "#00aaaa"; // Cyan
-	palette[7] = "#aaaaaa"; // White
-
-	// Bright colors (8-15)
-	palette[8] = "#555555"; // Bright Black
-	palette[9] = "#ff5555"; // Bright Red
-	palette[10] = "#55ff55"; // Bright Green
-	palette[11] = "#ffff55"; // Bright Yellow
-	palette[12] = "#5555ff"; // Bright Blue
-	palette[13] = "#ff55ff"; // Bright Magenta
-	palette[14] = "#55ffff"; // Bright Cyan
-	palette[15] = "#ffffff"; // Bright White
-
-	// 6x6x6 color cube (16-231)
-	const cubeValues = [0, 95, 135, 175, 215, 255];
-	for (let r = 0; r < 6; r++) {
-		for (let g = 0; g < 6; g++) {
-			for (let b = 0; b < 6; b++) {
-				const index = 16 + r * 36 + g * 6 + b;
-				const rr = cubeValues[r].toString(16).padStart(2, "0");
-				const gg = cubeValues[g].toString(16).padStart(2, "0");
-				const bb = cubeValues[b].toString(16).padStart(2, "0");
-				palette[index] = `#${rr}${gg}${bb}`;
-			}
-		}
-	}
-
-	// Grayscale ramp (232-255)
-	for (let i = 0; i < 24; i++) {
-		const v = (8 + i * 10).toString(16).padStart(2, "0");
-		palette[232 + i] = `#${v}${v}${v}`;
-	}
-
-	return palette;
-})();
-
-/**
- * Convert an xterm IBufferCell's color to a CSS color string.
- * Handles default, palette (256-color), and RGB (truecolor) modes.
- *
- * @param cell - The xterm buffer cell
- * @param isForeground - true for foreground color, false for background
- * @returns CSS color string or null for default
- */
-function cellColorToCSS(
-	cell: IBufferCell,
-	isForeground: boolean,
-): string | null {
-	if (isForeground) {
-		if (cell.isFgDefault()) {
-			return null; // default foreground
-		}
-		if (cell.isFgRGB()) {
-			// True color (24-bit): color number encodes R, G, B
-			const color = cell.getFgColor();
-			const r = (color >>> 16) & 0xff;
-			const g = (color >>> 8) & 0xff;
-			const b = color & 0xff;
-			return `rgb(${r},${g},${b})`;
-		}
-		if (cell.isFgPalette()) {
-			const index = cell.getFgColor();
-			if (index >= 0 && index < 256) {
-				return ANSI_256_PALETTE[index];
-			}
-		}
-		// Fallback: try palette lookup from raw color number
-		const color = cell.getFgColor();
-		if (color >= 0 && color < 256) {
-			return ANSI_256_PALETTE[color];
-		}
-		return null;
-	}
-
-	// Background
-	if (cell.isBgDefault()) {
-		return null; // default background
-	}
-	if (cell.isBgRGB()) {
-		const color = cell.getBgColor();
-		const r = (color >>> 16) & 0xff;
-		const g = (color >>> 8) & 0xff;
-		const b = color & 0xff;
-		return `rgb(${r},${g},${b})`;
-	}
-	if (cell.isBgPalette()) {
-		const index = cell.getBgColor();
-		if (index >= 0 && index < 256) {
-			return ANSI_256_PALETTE[index];
-		}
-	}
-	const color = cell.getBgColor();
-	if (color >= 0 && color < 256) {
-		return ANSI_256_PALETTE[color];
-	}
-	return null;
-}
+import type { CRTGridTarget } from "./renderer/types";
+import { cellColorToCSS } from "./cellUtils";
 
 export class XTermConnector {
 	private xterm: Terminal;
 	private terminalText: TerminalText;
+	// Store the active render target (defaults to the TerminalText renderer,
+	// but in "addon" renderer mode this is the CRTCanvasRenderer instance).
+	private renderTarget: CRTGridTarget;
+	// When using the native renderer addon, the buffer content is painted by
+	// the renderer, so the polling-based syncBuffer() is disabled.
+	private syncBufferEnabled: boolean;
 	private disposed = false;
 
 	// Selection state
@@ -145,9 +38,15 @@ export class XTermConnector {
 	private cellBuffer: IBufferCell | undefined;
 	private mouseEventHandlers = new Set<(event: CRTMouseEvent) => void>();
 
-	constructor(xterm: Terminal, terminalText: TerminalText) {
+	constructor(
+		xterm: Terminal,
+		terminalText: TerminalText,
+		options: { renderTarget?: CRTGridTarget; syncBuffer?: boolean } = {},
+	) {
 		this.xterm = xterm;
 		this.terminalText = terminalText;
+		this.renderTarget = options.renderTarget ?? terminalText;
+		this.syncBufferEnabled = options.syncBuffer ?? true;
 
 		// Initial sync
 		this.syncBuffer();
@@ -183,6 +82,8 @@ export class XTermConnector {
 	 * and text attributes (bold, italic, underline, etc.).
 	 */
 	syncBuffer(): void {
+		if (!this.syncBufferEnabled) return;
+
 		const buffer = this.xterm.buffer.active;
 		const totalLines = buffer.length;
 		const viewportStart = buffer.viewportY;
@@ -190,7 +91,7 @@ export class XTermConnector {
 		const cols = this.xterm.cols;
 
 		// Update selection viewport offset
-		this.terminalText.updateSelectionViewport(viewportStart);
+		this.renderTarget.updateSelectionViewport(viewportStart);
 
 		const cellGrid: TerminalCell[][] = [];
 
@@ -290,12 +191,12 @@ export class XTermConnector {
 			cursorActualLine < viewportStart || cursorActualLine > viewportEnd;
 
 		if (isScrolledAway) {
-			this.terminalText.setCursorVisible(false);
+			this.renderTarget.setCursorVisible(false);
 		} else {
-			this.terminalText.setCursorVisible(true);
+			this.renderTarget.setCursorVisible(true);
 			const cursorCol = buffer.cursorX;
 			const cursorRowInViewport = cursorActualLine - viewportStart;
-			this.terminalText.setCursorPosition(cursorCol, cursorRowInViewport);
+			this.renderTarget.setCursorPosition(cursorCol, cursorRowInViewport);
 		}
 	}
 
@@ -316,7 +217,7 @@ export class XTermConnector {
 	}
 
 	setHoverRange(range: Parameters<TerminalText["setHoverRange"]>[0]): void {
-		this.terminalText.setHoverRange(range);
+		this.renderTarget.setHoverRange(range);
 	}
 
 	/**
@@ -339,7 +240,7 @@ export class XTermConnector {
 			this.isSelecting = true;
 			this.selectionStart = absPos;
 
-			this.terminalText.setSelection(absPos, absPos, viewportY);
+			this.renderTarget.setSelection(absPos, absPos, viewportY);
 
 			event.preventDefault();
 		});
@@ -356,7 +257,7 @@ export class XTermConnector {
 			const viewportY = this.xterm.buffer.active.viewportY;
 			const absPos = { col: gridPos.col, row: gridPos.row + viewportY };
 
-			this.terminalText.setSelection(this.selectionStart, absPos, viewportY);
+			this.renderTarget.setSelection(this.selectionStart, absPos, viewportY);
 		});
 
 		container.addEventListener("mouseup", (event: MouseEvent) => {
@@ -377,9 +278,9 @@ export class XTermConnector {
 					absPos.col === this.selectionStart.col &&
 					absPos.row === this.selectionStart.row
 				) {
-					this.terminalText.clearSelection();
+					this.renderTarget.clearSelection();
 				} else {
-					this.terminalText.setSelection(
+					this.renderTarget.setSelection(
 						this.selectionStart,
 						absPos,
 						viewportY,
@@ -418,7 +319,7 @@ export class XTermConnector {
 		container.addEventListener("contextmenu", (event: MouseEvent) => {
 			event.preventDefault();
 
-			const selection = this.terminalText.getSelection();
+			const selection = this.renderTarget.getSelection();
 			const hasSelection =
 				selection.start &&
 				selection.end &&
@@ -481,7 +382,7 @@ export class XTermConnector {
 	 * Copy current selection to clipboard
 	 */
 	private copySelectionToClipboard(): void {
-		const selection = this.terminalText.getSelection();
+		const selection = this.renderTarget.getSelection();
 		if (!selection.start || !selection.end) return;
 
 		const buffer = this.xterm.buffer.active;

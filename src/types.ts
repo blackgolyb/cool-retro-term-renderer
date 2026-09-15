@@ -19,6 +19,12 @@ export interface CRTTerminalSettings {
 	backgroundColor?: string;
 
 	/**
+	 * Font scale multiplier (default: 1). Values < 1 shrink the font and pack
+	 * more columns/rows into the same screen area (e.g. mobile layouts).
+	 */
+	fontScale?: number;
+
+	/**
 	 * Screen curvature amount, 0-1 (default: 0.3)
 	 */
 	screenCurvature?: number;
@@ -133,6 +139,15 @@ export interface CRTTerminalSettings {
 	 * the final bezel tint (matching QML TerminalFrame.qml).
 	 */
 	frameColor?: string;
+
+	/**
+	 * Renderer mode:
+	 *  - "connector": buffer polling via XTermConnector (default, original behaviour)
+	 *  - "addon": register a native xterm renderer addon that paints the
+	 *    buffer directly (Strategy A spike; xterm must stay visible in the
+	 *    container, hidden behind the CRT overlay)
+	 */
+	rendererMode?: "connector" | "addon";
 }
 
 export type CRTMouseEventType = "move" | "down" | "up" | "leave";
@@ -165,6 +180,7 @@ export const DEFAULT_SETTINGS: Required<
 > = {
 	fontColor: "#0ccc68",
 	backgroundColor: "#000000",
+	fontScale: 1,
 	screenCurvature: 0.3,
 	rgbShift: 0,
 	bloom: 0.5538,
@@ -185,4 +201,5 @@ export const DEFAULT_SETTINGS: Required<
 	screenRadius: 0.2,
 	frameShininess: 0.2,
 	frameColor: "#ffffff",
+	rendererMode: "connector",
 };
